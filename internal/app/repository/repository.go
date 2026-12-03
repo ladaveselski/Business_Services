@@ -1,138 +1,149 @@
 package repository
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"gorm.io/gorm"
 )
 
+var (
+	ErrNotFound    = errors.New("запись не найдена")
+	ErrNotOwner    = errors.New("нет прав на изменение")
+	ErrWrongStatus = errors.New("неверный статус для операции")
+)
+
 type Repository struct {
-	DB *gorm.DB
+	db *gorm.DB
 }
 
-func NewRepository(db *gorm.DB) (*Repository, error) {
-	return &Repository{DB: db}, nil
+func New(db *gorm.DB) *Repository {
+	return &Repository{db: db}
 }
 
-// 1. GetFirstPublished — первая опубликованная (для ленты)
-func (r *Repository) GetFirstPublished() (Service, error) {
-	var service Service
-	err := r.DB.Where("status = ?", "published").Order("id ASC").First(&service).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return Service{}, fmt.Errorf("нет опубликованных услуг")
-		}
-		return Service{}, err
+// ---------- Чтение ----------
+
+func (r *Repository) GetPublished() ([]BusinessServicesOrder, error) {
+	var res []BusinessServicesOrder
+	err := r.db.
+		Preload("Likes").
+		Where("status = ?", StatusPublished).
+		Order("id ASC").
+		Find(&res).Error
+	return res, err
+}
+
+func (r *Repository) GetPublishedByID(id int) (BusinessServicesOrder, error) {
+	var s BusinessServicesOrder
+	err := r.db.
+		Preload("Likes").
+		Where("id = ? AND status = ?", id, StatusPublished).
+		First(&s).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return BusinessServicesOrder{}, ErrNotFound
 	}
-	return service, nil
+	return s, err
 }
 
-// 2. GetPublishedByID — по ID
-func (r *Repository) GetPublishedByID(id int) (Service, error) {
-	var service Service
-	err := r.DB.Where("id = ? AND status = ?", id, "published").First(&service).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return Service{}, fmt.Errorf("услуга %d не найдена или удалена", id)
-		}
-		return Service{}, err
-	}
-	return service, nil
-}
+func (r *Repository) GetNextPublished(id int) (BusinessServicesOrder, error) {
+	var s BusinessServicesOrder
 
-// 3. GetNextPublished — следующая после ID
-func (r *Repository) GetNextPublished(currentID int) (Service, error) {
-	var service Service
-	err := r.DB.Where("id > ? AND status = ?", currentID, "published").Order("id ASC").First(&service).Error
+	// Ищем следующий по ID
+	err := r.db.
+		Preload("Likes").
+		Where("status = ? AND id > ?", StatusPublished, id).
+		Order("id ASC").
+		First(&s).Error
 	if err == nil {
-		return service, nil
+		return s, nil
 	}
-	return r.GetFirstPublished()
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return BusinessServicesOrder{}, err
+	}
+
+	// Если следующего нет, возвращаем первый
+	err = r.db.
+		Preload("Likes").
+		Where("status = ?", StatusPublished).
+		Order("id ASC").
+		First(&s).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return BusinessServicesOrder{}, ErrNotFound
+	}
+	return s, err
 }
 
-// 4. GetDraftByCreator — черновик пользователя
-func (r *Repository) GetDraftByCreator(userID int) (Service, error) {
-	var service Service
-	err := r.DB.Where("creator_id = ? AND status = ?", userID, "draft").First(&service).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return Service{}, fmt.Errorf("черновик не найден")
-		}
-		return Service{}, err
-	}
-	return service, nil
-}
-
-// 5. GetPublishedFiltered — список с фильтром по цене
-func (r *Repository) GetPublishedFiltered(minPrice, maxPrice int) ([]Service, error) {
-	var services []Service
-	query := r.DB.Where("status = ?", "published")
-
+func (r *Repository) GetPublishedFiltered(minPrice, maxPrice int) ([]BusinessServicesOrder, error) {
+	q := r.db.Preload("Likes").Where("status = ?", StatusPublished)
 	if minPrice > 0 {
-		query = query.Where("price >= ?", minPrice)
+		q = q.Where("price >= ?", minPrice)
 	}
 	if maxPrice > 0 {
-		query = query.Where("price <= ?", maxPrice)
+		q = q.Where("price <= ?", maxPrice)
 	}
-
-	err := query.Order("id ASC").Find(&services).Error
-	return services, err
+	var res []BusinessServicesOrder
+	err := q.Order("id ASC").Find(&res).Error
+	return res, err
 }
 
-// 6. CreateDraft — создание черновика
-func (r *Repository) CreateDraft(s *Service) error {
-	s.Status = "draft"
-	s.CreatedAt = time.Now()
-	s.UpdatedAt = time.Now()
-	return r.DB.Create(s).Error
+// GetDraft — если понадобится для старых методов
+func (r *Repository) GetDraft(userID int) (BusinessServicesOrder, error) {
+	var s BusinessServicesOrder
+	err := r.db.
+		Preload("Likes").
+		Where("creator_id = ? AND status = ?", userID, StatusDraft).
+		Order("id DESC").
+		First(&s).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return BusinessServicesOrder{}, ErrNotFound
+	}
+	return s, err
 }
 
-// 7. UpdateDraftTitle — обновление названия черновика
-func (r *Repository) UpdateDraftTitle(id int, title string) error {
-	return r.DB.Model(&Service{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"title":      title,
-		"updated_at": time.Now(),
+// ---------- Запись ----------
+
+func (r *Repository) Create(s *BusinessServicesOrder) error {
+	return r.db.Create(s).Error
+}
+
+// Publish — draft -> published
+func (r *Repository) Publish(id, userID int) error {
+	var s BusinessServicesOrder
+	if err := r.db.First(&s, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if s.CreatorID != userID {
+		return ErrNotOwner
+	}
+	if s.Status != StatusDraft {
+		return ErrWrongStatus
+	}
+	now := time.Now()
+	return r.db.Model(&s).Updates(map[string]interface{}{
+		"status":       StatusPublished,
+		"published_at": &now,
 	}).Error
 }
 
-// 8. PublishDraft — публикация черновика
-func (r *Repository) PublishDraft(id int, description string, price int, deadlineStr string) error {
-	var deadline *time.Time
-	if deadlineStr != "" {
-		parsed, err := time.Parse("2006-01-02T15:04", deadlineStr)
-		if err == nil {
-			deadline = &parsed
+// SoftDelete — status = deleted, deleted_at = now
+func (r *Repository) SoftDelete(id, userID int) error {
+	var s BusinessServicesOrder
+	if err := r.db.First(&s, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
 		}
+		return err
 	}
-
-	updates := map[string]interface{}{
-		"status":      "published",
-		"description": description,
-		"price":       price,
-		"updated_at":  time.Now(),
+	if s.CreatorID != userID {
+		return ErrNotOwner
 	}
-	if deadline != nil {
-		updates["deadline"] = deadline
-	}
-
-	return r.DB.Model(&Service{}).Where("id = ? AND status = ?", id, "draft").Updates(updates).Error
-}
-
-// 9. LogicalDeleteSQL — удаление через чистый SQL
-func (r *Repository) LogicalDeleteSQL(id int) error {
-	sqlDB, err := r.DB.DB()
-	if err != nil {
-		return fmt.Errorf("не удалось получить *sql.DB: %w", err)
-	}
-
-	query := `UPDATE services SET status = 'deleted', updated_at = NOW() WHERE id = $1 AND status != 'deleted' RETURNING id`
-	var returnedID int
-	err = sqlDB.QueryRowContext(context.Background(), query, id).Scan(&returnedID)
-	if err != nil {
-		return fmt.Errorf("ошибка логического удаления: %w", err)
-	}
-	return nil
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&s).Update("status", StatusDeleted).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&s).Error
+	})
 }

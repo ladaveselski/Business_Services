@@ -7,70 +7,94 @@
   <main class="screen">
     <h1 class="screen-title">Новая заявка</h1>
 
-    <!-- Если черновик уже есть (is_draft = true) -->
-    {{ if .is_draft }}
-      <form action="/business_services_publish" method="POST" class="add-form">
-        <input type="hidden" name="id" value="{{ .service.ID }}">
+    <!-- Одна форма для отправки файлов и текста -->
+    <form class="add-form" id="add-form"
+          method="POST" 
+          action="/business_services_add" 
+          enctype="multipart/form-data">
 
+      <!-- ===================== ШАГ 1: Медиа и Цена ===================== -->
+      <div id="step-1">
+        <!-- Фото -->
         <label class="field-label">Фото</label>
-        <div class="add-media add-media--image" style="background-image: url('{{ .image_url }}');"></div>
+        <div class="add-media add-media--image"
+             id="photo-preview"
+             style="background-image: url('/static/seed/plumber.jpg');">
+        </div>
         <label class="btn btn-primary" for="photo-input">Выбор фото</label>
-        <input type="file" id="photo-input" accept="image/*" hidden />
+        <input type="file" id="photo-input" name="image" accept="image/*" hidden />
 
+        <!-- Видео -->
         <label class="field-label">Видео</label>
-        <div class="add-media add-media--video">
-          <video src="{{ .video_url }}" muted loop playsinline controls></video>
+        <div class="add-media add-media--video" id="video-preview">
+          <!-- Превью-заглушка из папки resources/seed -->
+          <video src="/static/seed/plumber.mp4" muted loop playsinline controls></video>
         </div>
         <label class="btn btn-primary" for="video-input">Выбор видео</label>
-        <input type="file" id="video-input" accept="video/*" hidden />
+        <input type="file" id="video-input" name="video" accept="video/*" hidden />
 
-        <hr class="divider" />
+        <!-- Цена -->
+        <label class="field-label" for="price">Цена (₽)</label>
+        <input id="price" name="price" type="number" min="0" class="input" required />
+
+        <!-- Кнопка Далее -->
+        <button type="button" class="btn btn-primary" id="next-btn" style="margin-top: 16px;">Далее</button>
+      </div>
+
+      <!-- ===================== ШАГ 2: Описание ===================== -->
+      <div id="step-2" style="display: none;">
+        <label class="field-label" for="title">Название</label>
+        <input id="title" name="title" type="text" class="input" required />
 
         <label class="field-label" for="description">Описание проблемы</label>
-        <textarea id="description" name="description" class="textarea" required>{{ .service.Description }}</textarea>
+        <textarea id="description" name="description" class="textarea" required></textarea>
 
-        <label class="field-label" for="price">Цена (₽)</label>
-        <input id="price" name="price" type="number" class="input" value="{{ .service.Price }}" required />
+        <label class="field-label" for="avg_time_min">Среднее время (мин)</label>
+        <input id="avg_time_min" name="avg_time_min" type="number" min="0" class="input" value="0" />
 
-        <label class="field-label" for="deadline">Дата заказа</label>
-        <input id="deadline" name="deadline" type="datetime-local" class="input" value="{{ .service.Deadline }}" required />
-
-        <button type="submit" class="btn btn-primary submit-btn">Опубликовать</button>
-      </form>
-
-    <!-- Если черновика нет -->
-    {{ else }}
-      <form action="/business_services_add" method="POST" class="add-form">
-        <label class="field-label" for="title">Название</label>
-        <input id="title" name="title" type="text" class="input" placeholder="Введите название" required />
-
-        <div class="upload-placeholder">
-          <p>Фото и видео будут добавлены автоматически</p>
-        </div>
-
-        <button type="submit" class="btn btn-primary submit-btn">Далее</button>
-      </form>
-    {{ end }}
+        <!-- Кнопка Опубликовать (отправляет всю форму) -->
+        <button type="submit" class="btn btn-primary" style="margin-top: 16px;">Опубликовать</button>
+        <button type="button" class="btn" id="back-btn" style="margin-top: 10px; background: #ccc; color: #333;">Назад</button>
+      </div>
+    </form>
   </main>
 
   {{ template "bottom_nav" . }}
 
   <script>
-    // Превью для фото
-    document.getElementById('photo-input')?.addEventListener('change', function (e) {
+    // --- Превью фото ---
+    document.getElementById('photo-input').addEventListener('change', function (e) {
       const file = e.target.files[0];
       if (!file) return;
       const url = URL.createObjectURL(file);
-      document.querySelector('.add-media--image').style.backgroundImage = "url('" + url + "')";
+      document.getElementById('photo-preview').style.backgroundImage = "url('" + url + "')";
     });
 
-    // Превью для видео
-    document.getElementById('video-input')?.addEventListener('change', function (e) {
+    // --- Превью видео ---
+    document.getElementById('video-input').addEventListener('change', function (e) {
       const file = e.target.files[0];
       if (!file) return;
       const url = URL.createObjectURL(file);
-      const wrap = document.querySelector('.add-media--video');
-      wrap.innerHTML = '<video src="' + url + '" muted loop playsinline controls></video>';
+      document.getElementById('video-preview').innerHTML = 
+        '<video src="' + url + '" muted loop playsinline controls></video>';
+    });
+
+    // --- Переход на шаг 2 ---
+    document.getElementById('next-btn').addEventListener('click', function () {
+      // Проверяем, заполнена ли цена
+      const price = document.getElementById('price');
+      if (!price.checkValidity()) {
+        price.reportValidity();
+        return;
+      }
+      document.getElementById('step-1').style.display = 'none';
+      document.getElementById('step-2').style.display = 'block';
+    });
+
+    // --- Возврат на шаг 1 ---
+    document.getElementById('back-btn').addEventListener('click', function () {
+      document.getElementById('step-1').style.display = 'block';
+      document.getElementById('step-2').style.display = 'none';
     });
   </script>
 </body>

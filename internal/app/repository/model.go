@@ -1,70 +1,95 @@
 package repository
 
 import (
-	"strings"
+	"fmt"
 	"time"
 
-	"business_services/internal/storage"
+	"gorm.io/gorm"
 )
 
-// --- Модели GORM (соответствуют таблицам в PostgreSQL) ---
+// ---------- Статусы ----------
+type Status string
 
-type Service struct {
-	ID          int        `gorm:"primaryKey;column:id"`
-	Title       string     `gorm:"column:title"`
-	Description string     `gorm:"column:description"`
-	Status      string     `gorm:"column:status"` // draft, published, deleted
-	ImageKey    string     `gorm:"column:image_key"`
-	VideoKey    string     `gorm:"column:video_key"`
-	Price       int        `gorm:"column:price"`
-	Deadline    *time.Time `gorm:"column:deadline"`
-	CreatorID   int        `gorm:"column:creator_id"`
-	CreatedAt   time.Time  `gorm:"column:created_at"`
-	UpdatedAt   time.Time  `gorm:"column:updated_at"`
-}
+const (
+	StatusDraft     Status = "draft"
+	StatusPublished Status = "published"
+	StatusDeleted   Status = "deleted"
+)
 
-func (Service) TableName() string { return "services" }
-
+// ---------- User ----------
 type User struct {
-	ID        int       `gorm:"primaryKey;column:id"`
-	Name      string    `gorm:"column:name"`
-	CreatedAt time.Time `gorm:"column:created_at"`
+	ID        int       `gorm:"primaryKey" json:"id"`
+	Name      string    `gorm:"not null" json:"name"`
+	Email     string    `gorm:"uniqueIndex;not null" json:"email"`
+	Password  string    `gorm:"not null" json:"-"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
-func (User) TableName() string { return "users" }
+// ---------- BusinessServicesOrder ----------
+type BusinessServicesOrder struct {
+	ID          int    `gorm:"primaryKey" json:"id"`
+	Status      Status `gorm:"type:varchar(20);not null;default:'draft';index" json:"status"`
+	Title       string `gorm:"not null" json:"title"`
+	Description string `json:"description"`
 
+	Price      int `json:"price"`
+	AvgTimeMin int `gorm:"column:avg_time_min;default:0" json:"avg_time_min"` // Замена Deadline на минуты
+
+	ImageKey string `json:"image_key"`
+	VideoKey string `json:"video_key"`
+
+	// Связи
+	CreatorID int  `gorm:"not null;index" json:"creator_id"`
+	Creator   User `gorm:"foreignKey:CreatorID" json:"creator,omitempty"`
+
+	Likes []Like `gorm:"foreignKey:ServiceID" json:"-"` // Лайки тянем через Preload
+
+	// Даты
+	CreatedAt   time.Time      `json:"created_at"`
+	PublishedAt *time.Time     `json:"published_at,omitempty"`
+	DeletedAt   gorm.DeletedAt `gorm:"index" json:"-"` // Мягкое удаление
+}
+
+// ---------- Like ----------
 type Like struct {
-	ID        int       `gorm:"primaryKey;column:id"`
-	UserID    int       `gorm:"column:user_id"`
-	ServiceID int       `gorm:"column:service_id"`
-	CreatedAt time.Time `gorm:"column:created_at"`
+	ID        int       `gorm:"primaryKey" json:"id"`
+	ServiceID int       `gorm:"not null;uniqueIndex:idx_service_user" json:"service_id"`
+	UserID    int       `gorm:"not null;uniqueIndex:idx_service_user" json:"user_id"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
-func (Like) TableName() string { return "likes" }
+// ---------- Хелперы модели ----------
 
-// --- Методы-хелперы для шаблонов ---
+func (o BusinessServicesOrder) LikesCount() int {
+	return len(o.Likes)
+}
 
-// DeadlineStr возвращает отформатированную дату или прочерк.
-func (s Service) DeadlineStr() string {
-	if s.Deadline == nil || s.Deadline.IsZero() {
+func (o BusinessServicesOrder) ImageURL() string {
+	if o.ImageKey == "" {
+		return "/static/img/placeholder.png"
+	}
+	return "/business_services_media/" + o.ImageKey
+}
+
+func (o BusinessServicesOrder) VideoURL() string {
+	if o.VideoKey == "" {
+		return ""
+	}
+	return "/business_services_media/" + o.VideoKey
+}
+
+// AvgTimeStr — форматирует минуты в "2 ч 30 мин"
+func (o BusinessServicesOrder) AvgTimeStr() string {
+	if o.AvgTimeMin <= 0 {
 		return "—"
 	}
-	return s.Deadline.Format("02.01.2006 15:04")
-}
-
-// ImageURL формирует URL для картинки.
-// Если ключ пустой или выглядит как неверный внешний URL — возвращает дефолтную картинку.
-func (s Service) ImageURL(st *storage.Storage) string {
-	if s.ImageKey == "" || strings.HasPrefix(s.ImageKey, "http") {
-		return "/static/default.jpg"
+	h := o.AvgTimeMin / 60
+	m := o.AvgTimeMin % 60
+	if h > 0 && m > 0 {
+		return fmt.Sprintf("%d ч %d мин", h, m)
 	}
-	return "/business_services_media/" + s.ImageKey
-}
-
-// VideoURL формирует URL для видео.
-func (s Service) VideoURL(st *storage.Storage) string {
-	if s.VideoKey == "" || strings.HasPrefix(s.VideoKey, "http") {
-		return "/static/default.mp4"
+	if h > 0 {
+		return fmt.Sprintf("%d ч", h)
 	}
-	return "/business_services_media/" + s.VideoKey
+	return fmt.Sprintf("%d мин", m)
 }

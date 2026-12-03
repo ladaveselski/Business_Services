@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"context"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,19 +28,25 @@ func NewHandler(r *repository.Repository, s *storage.Storage) *Handler {
 }
 
 // =====================================================================
-// GET-ЗАПРОСЫ (3 штуки)
+// HTML-страницы
 // =====================================================================
 
-// 1. GET /business_services_feed и /business_services_feed/:id
+// GET /business_services_feed
+// GET /business_services_feed/:id?next=true
 func (h *Handler) Feed(ctx *gin.Context) {
 	idStr := ctx.Param("id")
 	next := ctx.Query("next") == "true"
 
-	var service repository.Service
+	var svc repository.BusinessServicesOrder // ← если в lab2 модель Service — замени
 	var err error
 
 	if idStr == "" {
-		service, err = h.Repository.GetFirstPublished()
+		orders, e := h.Repository.GetPublished()
+		if e != nil || len(orders) == 0 {
+			ctx.Status(http.StatusNotFound)
+			return
+		}
+		svc = orders[0]
 	} else {
 		id, e := strconv.Atoi(idStr)
 		if e != nil {
@@ -46,81 +54,59 @@ func (h *Handler) Feed(ctx *gin.Context) {
 			return
 		}
 		if next {
-			service, err = h.Repository.GetNextPublished(id)
+			svc, err = h.Repository.GetNextPublished(id)
 		} else {
-			service, err = h.Repository.GetPublishedByID(id)
+			svc, err = h.Repository.GetPublishedByID(id)
+		}
+		if err != nil {
+			logrus.WithError(err).Warn("лента: услуга не найдена")
+			ctx.Status(http.StatusNotFound)
+			return
 		}
 	}
 
-	if err != nil {
-		logrus.WithError(err).Warn("лента: услуга не найдена")
-		ctx.String(http.StatusNotFound, "Услуга не найдена или удалена")
-		return
-	}
-
-	// Считаем лайки через GORM (по заданию лабы 2 только отображение)
-	var likes int64
-	h.Repository.DB.Table("likes").Where("service_id = ?", service.ID).Count(&likes)
-
 	ctx.HTML(http.StatusOK, "business_services_feed.html", gin.H{
-		"title":     service.Title,
+		"title":     svc.Title,
 		"active":    "feed",
-		"service":   service,
-		"likes":     likes,
-		"image_url": service.ImageURL(h.Storage),
-		"video_url": service.VideoURL(h.Storage),
-		"deadline":  service.DeadlineStr(),
+		"order":     svc,
+		"likes":     svc.LikesCount(),
+		"image_url": svc.ImageURL(),
+		"video_url": svc.VideoURL(),
+		"avg_time":  svc.AvgTimeStr(), // ← если в lab2 Deadline — используй svc.DeadlineStr()
 	})
 }
 
-// 2. GET /business_services_add
+// GET /business_services_add
 func (h *Handler) AddPage(ctx *gin.Context) {
-	// Ищем черновик для пользователя с ID=1
-	draft, err := h.Repository.GetDraftByCreator(1)
-
-	// Если черновика нет, передаем пустую структуру
-	if err != nil {
-		draft = repository.Service{}
-	}
-
+	// В новом визарде черновик не используется — форма пустая
 	ctx.HTML(http.StatusOK, "business_services_add.html", gin.H{
 		"title":     "Новая заявка",
 		"active":    "add",
-		"service":   draft,
-		"is_draft":  draft.ID != 0,
-		"image_url": draft.ImageURL(h.Storage),
-		"video_url": draft.VideoURL(h.Storage),
+		"order":     repository.BusinessServicesOrder{},
+		"image_url": "/static/seed/plumber.jpg",
+		"video_url": "/static/seed/plumber.mp4",
 	})
 }
 
-// 3. GET /business_services_grid
+// GET /business_services_grid?min=&max=
 func (h *Handler) Grid(ctx *gin.Context) {
 	minStr := ctx.Query("min")
 	maxStr := ctx.Query("max")
 	min, _ := strconv.Atoi(minStr)
 	max, _ := strconv.Atoi(maxStr)
 
-	services, err := h.Repository.GetPublishedFiltered(min, max)
+	orders, err := h.Repository.GetPublishedFiltered(min, max)
 	if err != nil {
 		logrus.WithError(err).Error("плитка: ошибка выборки")
 	}
 
 	type GridCard struct {
-		repository.Service
-		Likes    int
-		ImageURL string
+		repository.BusinessServicesOrder
+		Likes int
 	}
-
-	cards := make([]GridCard, 0, len(services))
-	for _, s := range services {
-		var likes int64
-		h.Repository.DB.Table("likes").Where("service_id = ?", s.ID).Count(&likes)
-
-		cards = append(cards, GridCard{
-			Service:  s,
-			Likes:    int(likes),
-			ImageURL: s.ImageURL(h.Storage),
-		})
+	cards := make([]GridCard, 0, len(orders))
+	for _, o := range orders {
+		cards = append(cards, GridCard{BusinessServicesOrder: o, Likes: o.LikesCount()})
 	}
 
 	ctx.HTML(http.StatusOK, "business_services_grid.html", gin.H{
@@ -133,91 +119,110 @@ func (h *Handler) Grid(ctx *gin.Context) {
 }
 
 // =====================================================================
-// POST-ЗАПРОСЫ (3 штуки)
+// POST /business_services_add — создать и сразу опубликовать
 // =====================================================================
 
-// 4. POST /business_services_add (Кнопка "Далее" — создание/обновление черновика)
 func (h *Handler) CreateDraft(ctx *gin.Context) {
+	// 1. Текстовые поля (со Шага 2)
 	title := ctx.PostForm("title")
+	description := ctx.PostForm("description")
+	price, _ := strconv.Atoi(ctx.PostForm("price"))
+	avgTime, _ := strconv.Atoi(ctx.PostForm("avg_time_min"))
 
-	// По заданию: новые фото и видео не сохраняются, но заполняем неверные url
-	invalidImage := "invalid/image_" + uuid.NewString() + ".jpg"
-	invalidVideo := "invalid/video_" + uuid.NewString() + ".mp4"
+	// 2. Файлы (со Шага 1)
+	var imageKey, videoKey string
+	if fh, err := ctx.FormFile("image"); err == nil {
+		key, err := h.saveUpload(ctx.Request.Context(), fh, "images")
+		if err != nil {
+			ctx.String(http.StatusBadRequest, "image: %v", err)
+			return
+		}
+		imageKey = key
+	}
+	if fh, err := ctx.FormFile("video"); err == nil {
+		key, err := h.saveUpload(ctx.Request.Context(), fh, "videos")
+		if err != nil {
+			ctx.String(http.StatusBadRequest, "video: %v", err)
+			return
+		}
+		videoKey = key
+	}
 
-	// Проверяем, есть ли уже черновик у пользователя 1
-	existingDraft, err := h.Repository.GetDraftByCreator(1)
+	// 3. Создаём услугу в статусе draft
+	svc := repository.BusinessServicesOrder{
+		Title:       title,
+		Description: description,
+		Price:       price,
+		AvgTimeMin:  avgTime, // ← если в lab2 поле Deadline time.Time — здесь пропусти, а Deadline ставь time.Time{}
+		ImageKey:    imageKey,
+		VideoKey:    videoKey,
+		CreatorID:   1,
+		Status:      repository.StatusDraft,
+	}
 
-	if err == nil && existingDraft.ID != 0 {
-		// Черновик уже есть — обновляем название и редиректим на ту же страницу
-		h.Repository.UpdateDraftTitle(existingDraft.ID, title)
-		ctx.Redirect(http.StatusSeeOther, "/business_services_add")
+	if err := h.Repository.Create(&svc); err != nil {
+		ctx.String(http.StatusInternalServerError, "create: %v", err)
 		return
 	}
 
-	// Создаем новый черновик
-	err = h.Repository.CreateDraft(&repository.Service{
-		Title:     title,
-		Status:    "draft",
-		ImageKey:  invalidImage,
-		VideoKey:  invalidVideo,
-		CreatorID: 1,
-	})
-
-	if err != nil {
-		logrus.WithError(err).Error("ошибка создания черновика")
-		ctx.String(http.StatusInternalServerError, "Ошибка создания")
+	// 4. Сразу публикуем (пользователь нажал "Опубликовать")
+	if err := h.Repository.Publish(svc.ID, 1); err != nil {
+		ctx.String(http.StatusInternalServerError, "publish: %v", err)
 		return
 	}
 
-	ctx.Redirect(http.StatusSeeOther, "/business_services_add")
+	// 5. Редирект на ленту
+	ctx.Redirect(http.StatusFound, "/business_services_feed")
 }
 
-// 5. POST /business_services_publish (Публикация черновика)
+// =====================================================================
+// POST /business_services_publish — публикация по ID
+// =====================================================================
+
 func (h *Handler) Publish(ctx *gin.Context) {
 	idStr := ctx.PostForm("id")
-	id, _ := strconv.Atoi(idStr)
-
-	description := ctx.PostForm("description")
-	priceStr := ctx.PostForm("price")
-	price, _ := strconv.Atoi(priceStr)
-	deadlineStr := ctx.PostForm("deadline") // формат HTML: 2026-10-05T14:30
-
-	err := h.Repository.PublishDraft(id, description, price, deadlineStr)
+	id, err := strconv.Atoi(idStr)
 	if err != nil {
-		logrus.WithError(err).Error("ошибка публикации")
-		ctx.String(http.StatusInternalServerError, "Ошибка публикации")
+		ctx.String(http.StatusBadRequest, "некорректный id")
 		return
 	}
-
-	ctx.Redirect(http.StatusSeeOther, "/business_services_feed")
-}
-
-// 6. POST /business_services_delete (Логическое удаление через SQL UPDATE, без ORM)
-func (h *Handler) Delete(ctx *gin.Context) {
-	idStr := ctx.PostForm("id")
-	id, _ := strconv.Atoi(idStr)
-
-	err := h.Repository.LogicalDeleteSQL(id)
-	if err != nil {
-		logrus.WithError(err).Error("ошибка удаления")
-		ctx.String(http.StatusInternalServerError, "Ошибка удаления")
+	if err := h.Repository.Publish(id, 1); err != nil {
+		logrus.WithError(err).Error("publish")
+		ctx.Status(http.StatusInternalServerError)
 		return
 	}
-
-	ctx.Redirect(http.StatusSeeOther, "/business_services_grid")
+	ctx.Redirect(http.StatusFound, "/business_services_feed")
 }
 
 // =====================================================================
-// МЕДИА
+// POST /business_services_delete — soft delete
+// =====================================================================
+
+func (h *Handler) Delete(ctx *gin.Context) {
+	idStr := ctx.PostForm("id")
+	id, err := strconv.Atoi(idStr)
+	if err != nil {
+		ctx.String(http.StatusBadRequest, "некорректный id")
+		return
+	}
+	if err := h.Repository.SoftDelete(id, 1); err != nil {
+		logrus.WithError(err).Error("delete")
+		ctx.Status(http.StatusInternalServerError)
+		return
+	}
+	ctx.Redirect(http.StatusFound, "/business_services_grid")
+}
+
+// =====================================================================
+// Media (MinIO + fallback)
 // =====================================================================
 
 func (h *Handler) Media(ctx *gin.Context) {
 	key := strings.TrimPrefix(ctx.Param("key"), "/")
-	if key == "" || strings.HasPrefix(key, "invalid/") {
-		ctx.File("./resources/static/default.jpg")
+	if key == "" {
+		ctx.Status(http.StatusNotFound)
 		return
 	}
-
 	if h.Storage.IsAvailable() {
 		h.mediaFromMinIO(ctx, key)
 		return
@@ -227,16 +232,16 @@ func (h *Handler) Media(ctx *gin.Context) {
 
 func (h *Handler) mediaFromMinIO(ctx *gin.Context, key string) {
 	bg := ctx.Request.Context()
-
 	info, err := h.Storage.Stat(bg, key)
 	if err != nil {
-		ctx.File("./resources/static/default.jpg")
+		logrus.WithError(err).WithField("key", key).Warn("media: not in MinIO, fallback")
+		h.mediaFromLocal(ctx, key)
 		return
 	}
-
 	obj, err := h.Storage.Get(bg, key)
 	if err != nil {
-		ctx.File("./resources/static/default.jpg")
+		logrus.WithError(err).Error("media: get from MinIO, fallback")
+		h.mediaFromLocal(ctx, key)
 		return
 	}
 	defer obj.Close()
@@ -244,33 +249,43 @@ func (h *Handler) mediaFromMinIO(ctx *gin.Context, key string) {
 	ctx.Header("Content-Type", info.ContentType)
 	ctx.Header("Content-Length", strconv.FormatInt(info.Size, 10))
 	ctx.Header("Cache-Control", "public, max-age=86400")
-	ctx.Header("ETag", info.ETag)
-
+	if info.ETag != "" {
+		ctx.Header("ETag", info.ETag)
+	}
 	ctx.Status(http.StatusOK)
-	io.Copy(ctx.Writer, obj)
+	if _, err := io.Copy(ctx.Writer, obj); err != nil {
+		logrus.WithError(err).Error("media: stream MinIO")
+	}
 }
 
 func (h *Handler) mediaFromLocal(ctx *gin.Context, key string) {
 	name := filepath.Base(key)
-	localPath := filepath.Join("resources", "seed", name)
-
-	info, err := os.Stat(localPath)
-	if err != nil || info.IsDir() {
-		ctx.File("./resources/static/default.jpg")
+	if name == "" || name == "." || name == "/" {
+		ctx.Status(http.StatusNotFound)
 		return
 	}
-
+	localPath := filepath.Join("resources", "seed", name)
+	info, err := os.Stat(localPath)
+	if err != nil || info.IsDir() {
+		logrus.WithError(err).WithField("path", localPath).Warn("media: not found locally")
+		ctx.Status(http.StatusNotFound)
+		return
+	}
 	f, err := os.Open(localPath)
 	if err != nil {
-		ctx.File("./resources/static/default.jpg")
+		logrus.WithError(err).Error("media: open local")
+		ctx.Status(http.StatusInternalServerError)
 		return
 	}
 	defer f.Close()
 
 	ctx.Header("Content-Type", contentTypeByExt(filepath.Ext(name)))
 	ctx.Header("Content-Length", strconv.FormatInt(info.Size(), 10))
+	ctx.Header("Cache-Control", "public, max-age=3600")
 	ctx.Status(http.StatusOK)
-	io.Copy(ctx.Writer, f)
+	if _, err := io.Copy(ctx.Writer, f); err != nil {
+		logrus.WithError(err).Error("media: stream local")
+	}
 }
 
 func contentTypeByExt(ext string) string {
@@ -279,8 +294,57 @@ func contentTypeByExt(ext string) string {
 		return "image/jpeg"
 	case ".png":
 		return "image/png"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
 	case ".mp4":
 		return "video/mp4"
+	case ".webm":
+		return "video/webm"
 	}
 	return "application/octet-stream"
+}
+
+// =====================================================================
+// Загрузка файлов (UUID + латиница)
+// =====================================================================
+
+func (h *Handler) saveUpload(ctx context.Context, fh *multipart.FileHeader, prefix string) (string, error) {
+	if fh == nil {
+		return "", nil
+	}
+	ext := strings.ToLower(filepath.Ext(fh.Filename))
+	key := prefix + "/" + uuid.NewString() + ext
+
+	f, err := fh.Open()
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	if !h.Storage.IsAvailable() {
+		return key, h.saveLocal(key, f)
+	}
+
+	contentType := fh.Header.Get("Content-Type")
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	return key, h.Storage.Upload(ctx, key, f, fh.Size, contentType)
+}
+
+func (h *Handler) saveLocal(key string, r io.Reader) error {
+	dir := filepath.Join("resources", "seed")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, filepath.Base(key))
+	f, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(f, r)
+	return err
 }
