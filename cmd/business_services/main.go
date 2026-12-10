@@ -14,7 +14,7 @@ func main() {
 		log.Println("нет .env, используем переменные окружения")
 	}
 
-	dsn := "app.db"
+	dsn := "host=localhost user=admin password=admin dbname=business_services port=5432 sslmode=disable TimeZone=UTC"
 	db, err := database.New(dsn)
 	if err != nil {
 		log.Fatalf("не удалось инициализировать БД: %v", err)

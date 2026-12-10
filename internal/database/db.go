@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/glebarez/sqlite"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -14,9 +14,10 @@ import (
 
 // New открывает БД, применяет миграции и гарантирует наличие фиксированного пользователя.
 func New(dsn string) (*gorm.DB, error) {
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Info),
 	})
+
 	if err != nil {
 		return nil, fmt.Errorf("открытие БД: %w", err)
 	}

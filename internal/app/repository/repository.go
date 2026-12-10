@@ -135,6 +135,32 @@ func (r *Repository) Publish(id, userID int) error {
 	}).Error
 }
 
+// PublishWithDetails — обновляет поля шага 2 и публикует черновик.
+func (r *Repository) PublishWithDetails(id, userID int, desc string, price, avgTime int) error {
+	var s Service
+	if err := r.db.First(&s, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if s.CreatorID != userID {
+		return ErrNotOwner
+	}
+	if s.Status != StatusDraft {
+		return ErrWrongStatus
+	}
+
+	now := time.Now()
+	return r.db.Model(&s).Updates(map[string]interface{}{
+		"description":  desc,
+		"price":        price,
+		"avg_time_min": avgTime,
+		"status":       StatusPublished,
+		"published_at": &now,
+	}).Error
+}
+
 // SoftDelete — ставит status=deleted и deleted_at через GORM.
 // Только создатель. Строка остаётся в БД.
 func (r *Repository) SoftDelete(id, userID int) error {
@@ -196,12 +222,16 @@ func (r *Repository) LikedIDs(userID int) (map[int]bool, error) {
 	return res, nil
 }
 
+// UpdateDraft — обновляет поля черновика (для шага 1, если понадобится).
 func (r *Repository) UpdateDraft(s *Service) error {
 	return r.db.Model(s).
-		Select("price", "image_key", "video_key").
+		Select("title", "description", "price", "avg_time_min", "image_key", "video_key").
 		Updates(map[string]interface{}{
-			"price":     s.Price,
-			"image_key": s.ImageKey,
-			"video_key": s.VideoKey,
+			"title":        s.Title,
+			"description":  s.Description,
+			"price":        s.Price,
+			"avg_time_min": s.AvgTimeMin,
+			"image_key":    s.ImageKey,
+			"video_key":    s.VideoKey,
 		}).Error
 }

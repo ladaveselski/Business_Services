@@ -1,10 +1,19 @@
 package handler
 
-// CreateServiceInput — данные для POST /api/business_services.
-// Клиент присылает ТОЛЬКО цену и файлы (image, video).
-// Всё остальное (title, description, avg_time_min, status, creator_id) — на бэкенде.
+// CreateServiceInput — данные для ШАГА 1 (POST /api/business_services).
+// Клиент присылает название и файлы. Цена и описание будут на шаге 2.
 type CreateServiceInput struct {
-	Price int `form:"price" binding:"gte=0"`
+	Price       int    `form:"price" binding:"gte=0"`
+	Title       string `form:"title"`
+	Description string `form:"description"`
+	AvgTimeMin  int    `form:"avg_time_min" binding:"gte=0"`
+}
+
+// PublishInput — данные для ШАГА 2 (PUT /api/business_services/{id}/publish).
+type PublishInput struct {
+	Description string `form:"description"`
+	Price       int    `form:"price" binding:"gte=0"`
+	AvgTimeMin  int    `form:"avg_time_min" binding:"gte=0"`
 }
 
 // LikeInput — тело POST /api/business_services/{id}/like.

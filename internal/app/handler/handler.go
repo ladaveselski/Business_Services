@@ -301,8 +301,7 @@ func (h *Handler) APIDraft(ctx *gin.Context) {
 }
 
 // POST /api/business_services (multipart)
-// Принимает ТОЛЬКО price, image, video.
-// Логика: обновляет черновик пользователя, если он есть; иначе создаёт новый.
+// ШАГ 1: Принимает title, image, video. Создает черновик.
 func (h *Handler) APICreate(ctx *gin.Context) {
 	var in CreateServiceInput
 	if err := ctx.ShouldBind(&in); err != nil {
@@ -349,6 +348,14 @@ func (h *Handler) APICreate(ctx *gin.Context) {
 		draft.VideoKey = key
 	}
 
+	// Обновляем текстовые поля, если они пришли (на шаге 1 это Title)
+	if in.Title != "" {
+		draft.Title = in.Title
+	}
+	if in.Description != "" {
+		draft.Description = in.Description
+	}
+	draft.AvgTimeMin = in.AvgTimeMin
 	draft.Price = in.Price
 
 	if isNew {
@@ -369,16 +376,28 @@ func (h *Handler) APICreate(ctx *gin.Context) {
 }
 
 // PUT /api/business_services/{id}/publish
+// ШАГ 2: Принимает description, price, avg_time_min. Публикует.
 func (h *Handler) APIPublish(ctx *gin.Context) {
 	id, err := strconv.Atoi(ctx.Param("id"))
 	if err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "некорректный id"})
 		return
 	}
-	if err := h.Repository.Publish(id, auth.CurrentUserID()); err != nil {
+
+	// Читаем данные второго шага (multipart или urlencoded)
+	var in PublishInput
+	if err := ctx.ShouldBind(&in); err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Обновляем и публикуем
+	if err := h.Repository.PublishWithDetails(id, auth.CurrentUserID(), in.Description, in.Price, in.AvgTimeMin); err != nil {
 		ctx.JSON(statusFromRepoErr(err), gin.H{"error": err.Error()})
 		return
 	}
+
+	// Возвращаем обновленный объект
 	svc, _ := h.Repository.GetPublishedByID(id)
 	ctx.JSON(http.StatusOK, toResponse(svc, auth.CurrentUserID(), false))
 }

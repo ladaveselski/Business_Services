@@ -1,4 +1,3 @@
-
 services:
   minio:
     image: quay.io/minio/aistor/minio:latest
@@ -18,6 +17,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    networks:
+      - app_network
 
   minio-init:
     image: quay.io/minio/aistor/mc:latest
@@ -31,6 +32,22 @@ services:
       mc anonymous set none local/metoda-media;
       echo 'bucket ready';
       "
+    networks:
+      - app_network
+
+  # Админер вынесен на правильный уровень отступа
+  adminer:
+    image: adminer:latest
+    container_name: business_services-adminer
+    restart: unless-stopped
+    ports:
+      - "8081:8080" 
+    networks:
+      - app_network
 
 volumes:
   minio_data:
+
+networks:
+  app_network:
+    driver: bridge

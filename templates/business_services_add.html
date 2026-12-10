@@ -7,47 +7,127 @@
   <main class="screen">
     <h1 class="screen-title">Новая заявка</h1>
 
-    <form class="add-form" onsubmit="return false">
+    <!-- ШАГ 1 -->
+    <div id="step-1">
+      <form class="add-form" onsubmit="return false">
+        <label class="field-label">Фото</label>
+        <div class="add-media add-media--image" id="photo-preview" style="background-image: url('{{ .image_url }}');"></div>
+        <label class="btn btn-primary" for="photo-input">Выбор фото</label>
+        <input type="file" id="photo-input" name="image" accept="image/*" hidden />
 
-      <label class="field-label">Фото</label>
-      <div class="add-media add-media--image"
-           id="photo-preview"
-           style="background-image: url('{{ .image_url }}');">
-      </div>
-      <label class="btn btn-primary" for="photo-input">Выбор фото</label>
-      <input type="file" id="photo-input" name="photo" accept="image/*" hidden />
+        <label class="field-label">Видео</label>
+        <div class="add-media add-media--video" id="video-preview">
+          {{ if .video_url }}
+          <video src="{{ .video_url }}" muted loop playsinline controls></video>
+          {{ else }}
+          <div class="add-media__empty">Видео не задано</div>
+          {{ end }}
+        </div>
+        <label class="btn btn-primary" for="video-input">Выбор видео</label>
+        <input type="file" id="video-input" name="video" accept="video/*" hidden />
 
-      <label class="field-label">Видео</label>
-      <div class="add-media add-media--video" id="video-preview">
-        {{ if .video_url }}
-        <video id="video-player" src="{{ .video_url }}" muted loop playsinline controls></video>
-        {{ else }}
-        <div class="add-media__empty">Видео не задано</div>
-        {{ end }}
-      </div>
-      <label class="btn btn-primary" for="video-input">Выбор видео</label>
-      <input type="file" id="video-input" name="video" accept="video/*" hidden />
+        <label class="field-label" for="title">Название услуги</label>
+        <input id="title" name="title" type="text" class="input" value="{{ .order.Title }}" placeholder="Например: Ремонт квартир" required />
 
-      <hr class="divider" />
+        <button type="button" id="btn-next" class="btn btn-primary" style="margin-top: 20px;">Далее</button>
+      </form>
+    </div>
 
-      <label class="field-label" for="title">Название</label>
-      <input id="title" name="title" type="text" class="input"
-             value="{{ .order.Title }}" readonly />
+    <!-- ШАГ 2 -->
+    <div id="step-2" style="display: none;">
+      <form class="add-form" onsubmit="return false">
+        <label class="field-label" for="price">Цена (₽)</label>
+        <input id="price" name="price" type="number" class="input" value="{{ .order.Price }}" min="0" required />
 
-      <label class="field-label" for="description">Описание проблемы</label>
-      <textarea id="description" name="description" class="textarea"
-                readonly>{{ .order.Description }}</textarea>
+        <label class="field-label" for="description">Описание проблемы</label>
+        <textarea id="description" name="description" class="textarea" placeholder="Опишите проблему...">{{ .order.Description }}</textarea>
 
-      <label class="field-label" for="price">Цена (₽)</label>
-      <input id="price" name="price" type="number" class="input"
-             value="{{ .order.Price }}" readonly />
+        <label class="field-label" for="avg_time_min">Среднее время выполнения (мин)</label>
+        <input id="avg_time_min" name="avg_time_min" type="number" class="input" value="{{ .order.AvgTimeMin }}" min="0" required />
 
-      <label class="field-label" for="avg_time_min">Среднее время (мин)</label>
-      <input id="avg_time_min" name="avg_time_min" type="number" min="0" class="input"
-             value="{{ .order.AvgTimeMin }}" readonly />
-    </form>
+        <hr class="divider" />
+
+        <div style="display: flex; gap: 10px; margin-top: 10px;">
+          <button type="button" id="btn-back" class="btn" style="background: var(--surface-soft); color: var(--text); flex: 1;">Назад</button>
+          <button type="button" id="btn-publish" class="btn btn-primary" style="flex: 2;">Опубликовать</button>
+        </div>
+      </form>
+    </div>
   </main>
 
   {{ template "bottom_nav" . }}
+
+  <script>
+    document.getElementById('photo-input').addEventListener('change', function (e) {
+      const file = e.target.files[0];
+      if (file) document.getElementById('photo-preview').style.backgroundImage = `url('${URL.createObjectURL(file)}')`;
+    });
+    
+    document.getElementById('video-input').addEventListener('change', function (e) {
+      const file = e.target.files[0];
+      if (file) document.getElementById('video-preview').innerHTML = `<video src="${URL.createObjectURL(file)}" muted loop playsinline controls style="width:100%;height:100%;object-fit:cover;"></video>`;
+    });
+
+    document.getElementById('btn-next').addEventListener('click', async function () {
+      const title = document.getElementById('title').value;
+      if (!title) return alert('Введите название услуги');
+
+      const data = new FormData();
+      data.append('title', title);
+      data.append('price', '0');
+      
+      const photo = document.getElementById('photo-input').files[0];
+      if (photo) data.append('image', photo);
+      const video = document.getElementById('video-input').files[0];
+      if (video) data.append('video', video);
+
+      try {
+        const resp = await fetch('/api/business_services', { method: 'POST', body: data });
+        if (!resp.ok) throw new Error('Ошибка сервера при создании черновика');
+        
+        const svc = await resp.json();
+        document.getElementById('step-2').setAttribute('data-draft-id', svc.id);
+        
+        document.getElementById('step-1').style.display = 'none';
+        document.getElementById('step-2').style.display = 'block';
+      } catch (e) {
+        alert(e.message);
+      }
+    });
+
+    document.getElementById('btn-back').addEventListener('click', function () {
+      document.getElementById('step-2').style.display = 'none';
+      document.getElementById('step-1').style.display = 'block';
+    });
+
+    document.getElementById('btn-publish').addEventListener('click', async function () {
+      const draftId = document.getElementById('step-2').getAttribute('data-draft-id');
+      const price = document.getElementById('price').value;
+      const desc = document.getElementById('description').value;
+      const avgTime = document.getElementById('avg_time_min').value;
+
+      if (!price || Number(price) < 0) return alert('Введите корректную цену');
+      if (!avgTime || Number(avgTime) < 0) return alert('Введите корректное время');
+
+      const updateData = new FormData();
+      updateData.append('price', price);
+      updateData.append('description', desc);
+      updateData.append('avg_time_min', avgTime);
+
+      try {
+        const pubResp = await fetch(`/api/business_services/${draftId}/publish`, { 
+          method: 'PUT', 
+          body: updateData 
+        });
+        
+        if (!pubResp.ok) throw new Error('Ошибка при публикации');
+        
+        alert('Услуга опубликована!');
+        window.location.href = '/business_services_feed';
+      } catch (e) {
+        alert(e.message);
+      }
+    });
+  </script>
 </body>
 </html>
